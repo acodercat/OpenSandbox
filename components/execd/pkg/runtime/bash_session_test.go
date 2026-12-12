@@ -832,6 +832,49 @@ func TestBashSession_DeleteBashSessionKillsRunningProcess(t *testing.T) {
 	require.ErrorIs(t, err, ErrContextNotFound)
 }
 
+// Interrupting a session stops its running command and keeps the session,
+// as an isolated session does; DELETE /session is what ends it.
+func TestBashSession_InterruptKeepsSession(t *testing.T) {
+	requireBash(t)
+
+	c := NewController("", "")
+	sessionID, err := c.CreateBashSession(&CreateContextRequest{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.DeleteBashSession(sessionID) })
+	run := func(code string, hooks ExecuteResultHook) error {
+		return c.RunInBashSession(context.Background(), &ExecuteCodeRequest{
+			Language: Bash,
+			Context:  sessionID,
+			Code:     code,
+			Timeout:  60 * time.Second,
+			Hooks:    hooks,
+		})
+	}
+	require.NoError(t, run("export FOO=kept", ExecuteResultHook{}))
+
+	runDone := make(chan error, 1)
+	safego.Go(func() { runDone <- run("sleep 30", ExecuteResultHook{}) })
+	session := c.getBashSession(sessionID)
+	require.Eventually(t, func() bool {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return len(session.runPids) > 0
+	}, 3*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, c.Interrupt(sessionID))
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		require.Fail(t, "the interrupted run did not return within 3s")
+	}
+
+	var stdout []string
+	require.NoError(t, run("echo $FOO", ExecuteResultHook{
+		OnExecuteStdout: func(text string) { stdout = append(stdout, text) },
+	}))
+	require.Equal(t, []string{"kept\n"}, stdout)
+}
+
 func TestBashSession_CloseWithNoActiveRun(t *testing.T) {
 	session := newBashSession("", nil)
 	require.NoError(t, session.start())

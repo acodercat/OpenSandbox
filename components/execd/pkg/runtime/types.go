@@ -109,6 +109,6 @@ type bashSession struct {
 
 	// runPids holds the process group leader (bash) of each active run. Runs may
 	// overlap, so each run adds its pid after cmd.Start() and removes it when
-	// run() returns. close() kills every group still listed.
+	// run() returns. interrupt() and close() kill every group still listed.
 	runPids map[int]struct{}
 }

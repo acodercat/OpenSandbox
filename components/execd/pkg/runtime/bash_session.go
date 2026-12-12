@@ -96,6 +96,15 @@ func (c *Controller) getBashSession(sessionId string) *bashSession {
 	return nil
 }
 
+func (c *Controller) interruptBashSession(sessionId string) error {
+	session := c.getBashSession(sessionId)
+	if session == nil {
+		return ErrContextNotFound
+	}
+	session.interrupt()
+	return nil
+}
+
 func (c *Controller) closeBashSession(sessionId string) error {
 	session := c.getBashSession(sessionId)
 	if session == nil {
@@ -746,22 +755,33 @@ func splitEnvPair(kv string) (string, string, bool) {
 	return parts[0], parts[1], true
 }
 
+// interrupt stops every active run and keeps the session, so the next run
+// still sees its environment and working directory.
+func (s *bashSession) interrupt() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.killRunsLocked()
+}
+
 func (s *bashSession) close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	pids := s.runPids
+	s.killRunsLocked()
 	s.runPids = nil
 	s.started = false
 	s.env = nil
 	s.cwd = ""
+	return nil
+}
 
-	for pid := range pids {
+// killRunsLocked kills the process group of every active run. s.mu must be held.
+func (s *bashSession) killRunsLocked() {
+	for pid := range s.runPids {
 		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
 			log.Warn("bash session: kill process group %d: %v (process may have already exited)", pid, err)
 		}
 	}
-	return nil
 }
 
 func uuidString() string {
